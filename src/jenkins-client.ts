@@ -181,6 +181,50 @@ export class JenkinsClient {
     }
   }
 
+  // _fetchWithTimeout stops watching once the headers are in, so a body that
+  // stalls halfway would be awaited for ever. The clock here restarts on every
+  // chunk: a long log that keeps arriving is fine however long it takes.
+  private async _readBody(res: Response): Promise<Buffer> {
+    if (!res.body) return Buffer.from(await res.arrayBuffer())
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    while (true) {
+      let timer: NodeJS.Timeout | undefined
+      const stalled = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new HttpError(
+                0,
+                `Request failed ${res.url}: no data received for ${this.timeout} ms`,
+              ),
+            ),
+          this.timeout,
+        )
+      })
+      try {
+        const { done, value } = await Promise.race([reader.read(), stalled])
+        if (done) return Buffer.concat(chunks)
+        chunks.push(value)
+      } catch (e) {
+        void reader.cancel().catch(() => {})
+        throw e
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+
+  private async _readText(res: Response): Promise<string> {
+    return res.body
+      ? new TextDecoder().decode(await this._readBody(res))
+      : res.text()
+  }
+
+  private async _readJson(res: Response): Promise<any> {
+    return res.body ? JSON.parse(await this._readText(res)) : res.json()
+  }
+
   private _shouldRetry(
     res: Response | undefined,
     err: unknown,
@@ -224,12 +268,9 @@ export class JenkinsClient {
       }
       if (!err && res && res.ok) {
         const ct = res.headers.get("content-type") || ""
-        if (opts.as === "buffer") {
-          const ab = await res.arrayBuffer()
-          return Buffer.from(ab)
-        }
-        if (ct.includes("application/json")) return res.json()
-        return res.text()
+        if (opts.as === "buffer") return this._readBody(res)
+        if (ct.includes("application/json")) return this._readJson(res)
+        return this._readText(res)
       }
       if (this._shouldRetry(res, err, attempt)) {
         await sleep(this.retryDelay * (attempt + 1))
@@ -242,7 +283,7 @@ export class JenkinsClient {
           `Request failed ${url}: ${(err as Error).message}`,
         )
       }
-      const body = res ? (await res.text()).slice(0, 300) : ""
+      const body = res ? (await this._readText(res)).slice(0, 300) : ""
       throw new HttpError(
         res?.status || 0,
         `HTTP ${res?.status} ${res?.statusText}: ${body}`,
@@ -274,7 +315,7 @@ export class JenkinsClient {
         typeof headers.getSetCookie === "function"
           ? headers.getSetCookie()
           : [headers.get("set-cookie")].filter((c): c is string => !!c)
-      const c = (await res.json()) as JenkinsCrumb
+      const c = (await this._readJson(res)) as JenkinsCrumb
       if (!c || typeof c !== "object" || !(c.crumb || c.crumbRequestField))
         return null
       this._cookie = setCookies.map((s) => s.split(";")[0].trim()).join("; ")
@@ -334,7 +375,7 @@ export class JenkinsClient {
       throw new HttpError(0, `Request failed ${url}: ${(e as Error).message}`)
     }
     if (res.status >= 400) {
-      const body = (await res.text()).slice(0, 300)
+      const body = (await this._readText(res)).slice(0, 300)
       throw new HttpError(
         res.status,
         `HTTP ${res.status} ${res.statusText}: ${body}`,
@@ -562,7 +603,7 @@ export class JenkinsClient {
       })
       if (!res.ok) throw new Error(`HTTP ${res.status} streaming logs`)
       if (isAborted()) break
-      const text = await res.text()
+      const text = await this._readText(res)
       if (text && !isAborted()) onChunk(text)
       const newStart = parseInt(res.headers.get("x-text-size") || "0", 10)
       const more = res.headers.get("x-more-data") === "true"
