@@ -46,6 +46,24 @@ class HttpError extends Error {
   }
 }
 
+// fetch reports a timeout as "This operation was aborted" and every connection
+// problem as "fetch failed", with the reason tucked away in `cause`.
+const causeCode = (e: unknown): string | undefined =>
+  (e as { cause?: { code?: string } })?.cause?.code
+const reasonOf = (e: unknown, timeout: number): string => {
+  if ((e as Error)?.name === "AbortError")
+    return `no answer within ${timeout} ms`
+  const code = causeCode(e)
+  return code ? `${(e as Error).message} (${code})` : (e as Error).message
+}
+
+// Failures that happen before a request can leave the machine.
+const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
+
+const LOGIN_PAGE = /\/(login|securityRealm|commenceLogin)(\/|$)/i
+
+const isRedirect = (status: number) => status >= 300 && status < 400
+
 interface InternalRequestOptions {
   method?: string
   headers?: Record<string, string>
@@ -268,6 +286,7 @@ export class JenkinsClient {
       }
       if (!err && res && res.ok) {
         const ct = res.headers.get("content-type") || ""
+        this._refuseLoginPage(res, ct)
         if (opts.as === "buffer") return this._readBody(res)
         if (ct.includes("application/json")) return this._readJson(res)
         return this._readText(res)
@@ -280,7 +299,7 @@ export class JenkinsClient {
       if (err) {
         throw new HttpError(
           res?.status || 0,
-          `Request failed ${url}: ${(err as Error).message}`,
+          `Request failed ${url}: ${reasonOf(err, this.timeout)}`,
         )
       }
       const body = res ? (await this._readText(res)).slice(0, 300) : ""
@@ -290,6 +309,22 @@ export class JenkinsClient {
         body,
       )
     }
+  }
+
+  // An expired session or a single sign-on proxy answers an API call with a
+  // redirect to a login page, which fetch follows to a healthy-looking 200.
+  private _refuseLoginPage(res: Response, contentType: string): void {
+    if (!res.redirected || !res.url) return
+    const landed = new URL(res.url)
+    const elsewhere = landed.origin !== new URL(this.baseUrl).origin
+    if (
+      LOGIN_PAGE.test(landed.pathname) ||
+      (elsewhere && contentType.includes("text/html"))
+    )
+      throw new HttpError(
+        401,
+        `Redirected to a login page (${landed.origin}${landed.pathname})`,
+      )
   }
 
   // ⚠ A CRUMB BELONGS TO THE WEB SESSION IT WAS ISSUED IN. Jenkins binds it to
@@ -329,7 +364,26 @@ export class JenkinsClient {
   // Every mutating request: crumb and session cookie attached, one re-issue
   // and retry when a crumbed write comes back 403. Resolves with the response
   // whatever its status; callers classify it.
+  //
+  // ⚠ REDIRECTS ARE NOT FOLLOWED. fetch turns a redirected POST into a GET, so a
+  // bounce to a login page came back as a 200 and read as "done" when nothing
+  // was. Jenkins' own redirects (stop sends one to the build page) stay on this
+  // server and mean success; anything else throws.
   private async _write(url: string, init: RequestInit = {}): Promise<Response> {
+    const res = await this._send(url, init)
+    if (init.redirect || !isRedirect(res.status)) return res
+    const location = res.headers.get("location")
+    const target = location ? new URL(location, url) : undefined
+    const toLogin = !!target && LOGIN_PAGE.test(target.pathname)
+    if (!target || toLogin || target.origin !== new URL(this.baseUrl).origin)
+      throw new HttpError(
+        toLogin ? 401 : res.status,
+        `Nothing was done: ${url} redirected to ${target ? `${target.origin}${target.pathname}` : "nowhere"}. Check the Jenkins URL and that you are signed in.`,
+      )
+    return res
+  }
+
+  private async _send(url: string, init: RequestInit): Promise<Response> {
     const send = async (crumb: JenkinsCrumb | null) => {
       const headers: Record<string, string> = {
         ...this.authHeaders,
@@ -338,7 +392,23 @@ export class JenkinsClient {
       if (crumb?.crumb && crumb.crumbRequestField)
         headers[crumb.crumbRequestField] = crumb.crumb
       if (crumb && this._cookie) headers.Cookie = this._cookie
-      return this._fetchWithTimeout(url, { ...init, method: "POST", headers })
+      try {
+        return await this._fetchWithTimeout(url, {
+          redirect: "manual",
+          ...init,
+          method: "POST",
+          headers,
+        })
+      } catch (e) {
+        const unsure = !NEVER_SENT.has(causeCode(e) ?? "")
+        throw new HttpError(
+          0,
+          `Request failed ${url}: ${reasonOf(e, this.timeout)}` +
+            (unsure
+              ? ". Jenkins may still have acted on it: check before sending it again."
+              : ""),
+        )
+      }
     }
     const crumb = await this._getCrumb()
     const res = await send(crumb)
@@ -364,16 +434,11 @@ export class JenkinsClient {
     const headers: Record<string, string> = {}
     if (opts.contentType) headers["Content-Type"] = opts.contentType
     const url = joinUrl(this.baseUrl, path)
-    let res: Response
-    try {
-      res = await this._write(url, {
-        headers,
-        body: opts.body,
-        redirect: opts.redirect,
-      })
-    } catch (e) {
-      throw new HttpError(0, `Request failed ${url}: ${(e as Error).message}`)
-    }
+    const res = await this._write(url, {
+      headers,
+      body: opts.body,
+      ...(opts.redirect ? { redirect: opts.redirect } : {}),
+    })
     if (res.status >= 400) {
       const body = (await this._readText(res)).slice(0, 300)
       throw new HttpError(
@@ -652,10 +717,21 @@ export class JenkinsClient {
   ): Promise<{ queued: true; location: string | null }> {
     const resolvedPath = await this._getResolvedJobPath(job)
     const url = joinUrl(this.baseUrl, `${resolvedPath}/build`)
-    const res = await this._write(url)
+    return this._queued(await this._write(url), "Trigger failed")
+  }
+
+  // The location is the queue item's; a redirect's points at the job page.
+  private _queued(
+    res: Response,
+    failure: string,
+  ): { queued: true; location: string | null } {
     if ([200, 201, 202].includes(res.status))
       return { queued: true, location: res.headers.get("location") }
-    throw new Error(`Trigger failed: ${res.status} ${res.statusText}`)
+    if (isRedirect(res.status)) return { queued: true, location: null }
+    throw new HttpError(
+      res.status,
+      `${failure}: ${res.status} ${res.statusText}`,
+    )
   }
 
   async triggerBuildWithParameters(
@@ -668,11 +744,7 @@ export class JenkinsClient {
     const resolvedPath = await this._getResolvedJobPath(job)
     const url = joinUrl(this.baseUrl, `${resolvedPath}/buildWithParameters`)
     const res = await this._write(url, { headers, body: body.toString() })
-    if ([200, 201, 202].includes(res.status))
-      return { queued: true, location: res.headers.get("location") }
-    throw new Error(
-      `Parameterized trigger failed: ${res.status} ${res.statusText}`,
-    )
+    return this._queued(res, "Parameterized trigger failed")
   }
 
   async stopBuild(
@@ -683,8 +755,11 @@ export class JenkinsClient {
     const resolvedPath = await this._getResolvedJobPath(job)
     const url = joinUrl(this.baseUrl, `${resolvedPath}/${ref}/stop`)
     const res = await this._write(url)
-    if (![200, 201, 202].includes(res.status))
-      throw new Error(`Stop failed: ${res.status} ${res.statusText}`)
+    if (![200, 201, 202].includes(res.status) && !isRedirect(res.status))
+      throw new HttpError(
+        res.status,
+        `Stop failed: ${res.status} ${res.statusText}`,
+      )
     return { stopped: true }
   }
 
@@ -696,8 +771,12 @@ export class JenkinsClient {
   async cancelQueueItem(id: number | string): Promise<{ cancelled: true }> {
     const url = joinUrl(this.baseUrl, `queue/cancelItem?id=${queueId(id)}`)
     const res = await this._write(url)
-    if (![200, 201, 202, 302].includes(res.status))
-      throw new Error(`Cancel queue failed: ${res.status} ${res.statusText}`)
+    // Jenkins answers a cancelled item with 204, older versions with a redirect.
+    if (![200, 201, 202, 204].includes(res.status) && !isRedirect(res.status))
+      throw new HttpError(
+        res.status,
+        `Cancel queue failed: ${res.status} ${res.statusText}`,
+      )
     return { cancelled: true }
   }
 
