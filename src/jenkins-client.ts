@@ -74,6 +74,9 @@ const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 const LOGIN_PAGE =
   /(?<!\/job)\/(login|securityRealm|commenceLogin)(\/|$)/i
 
+// Endpoints that only ever answer with JSON, whatever the response claims.
+const JSON_ENDPOINT = /(^|\/)(api\/json|wfapi\/\w+)(\?|$)/
+
 const isRedirect = (status: number) => status >= 300 && status < 400
 
 interface InternalRequestOptions {
@@ -251,8 +254,22 @@ export class JenkinsClient {
       : res.text()
   }
 
-  private async _readJson(res: Response): Promise<any> {
-    return res.body ? JSON.parse(await this._readText(res)) : res.json()
+  // A proxy or sign-in page can answer 200 in Jenkins' place. Handed on as text
+  // it has no jobs, builds or stages, and reads as an empty answer.
+  private async _readJson(res: Response, url: string): Promise<any> {
+    const text = res.body ? await this._readText(res) : undefined
+    let value: unknown
+    try {
+      value = text === undefined ? await res.json() : JSON.parse(text)
+    } catch {
+      // Reported below, without the body: it may be anyone's page.
+    }
+    if (value && typeof value === "object") return value
+    const type = res.headers.get("content-type") || "no content type"
+    throw new HttpError(
+      res.status,
+      `Not a Jenkins answer: ${url} returned HTTP ${res.status} without valid JSON (${type}). Check the Jenkins URL, and whether a proxy or sign-in page answers in its place.`,
+    )
   }
 
   private _shouldRetry(
@@ -300,7 +317,8 @@ export class JenkinsClient {
         const ct = res.headers.get("content-type") || ""
         this._refuseLoginPage(res, ct)
         if (opts.as === "buffer") return this._readBody(res)
-        if (ct.includes("application/json")) return this._readJson(res)
+        if (ct.includes("application/json") || JSON_ENDPOINT.test(path))
+          return this._readJson(res, url)
         return this._readText(res)
       }
       if (this._shouldRetry(res, err, attempt)) {
@@ -352,17 +370,17 @@ export class JenkinsClient {
   private async _getCrumb(): Promise<JenkinsCrumb | null> {
     if (this._crumb) return this._crumb
     try {
-      const res = await this._fetchWithTimeout(
-        joinUrl(this.baseUrl, "crumbIssuer/api/json"),
-        { headers: { ...this.authHeaders } },
-      )
+      const url = joinUrl(this.baseUrl, "crumbIssuer/api/json")
+      const res = await this._fetchWithTimeout(url, {
+        headers: { ...this.authHeaders },
+      })
       if (!res.ok) return null
       const headers = res.headers as Headers & { getSetCookie?: () => string[] }
       const setCookies =
         typeof headers.getSetCookie === "function"
           ? headers.getSetCookie()
           : [headers.get("set-cookie")].filter((c): c is string => !!c)
-      const c = (await this._readJson(res)) as JenkinsCrumb
+      const c = (await this._readJson(res, url)) as JenkinsCrumb
       if (!c || typeof c !== "object" || !(c.crumb || c.crumbRequestField))
         return null
       this._cookie = setCookies.map((s) => s.split(";")[0].trim()).join("; ")
@@ -386,7 +404,13 @@ export class JenkinsClient {
   // proxy speaking, before Jenkins was reached.
   private async _write(url: string, init: RequestInit = {}): Promise<Response> {
     const res = await this._send(url, init)
-    if (init.redirect || !isRedirect(res.status)) return res
+    if (init.redirect) return res
+    if (await this._isPage(res))
+      throw new HttpError(
+        res.status,
+        `Jenkins did not confirm: ${url} answered with a web page. Check whether it was done before sending it again.`,
+      )
+    if (!isRedirect(res.status)) return res
     const location = res.headers.get("location")
     const asked = new URL(url)
     const target = location ? new URL(location, asked) : undefined
@@ -404,6 +428,15 @@ export class JenkinsClient {
         `Jenkins did not confirm: ${url} redirected to ${to}. Check whether it was done before sending it again.`,
       )
     return res
+  }
+
+  // Jenkins confirms a write with a redirect, a Location or an empty body, never
+  // with a page: that is a form it wants filled in, or a proxy in its place.
+  private async _isPage(res: Response): Promise<boolean> {
+    if (!res.ok || res.headers.get("location")) return false
+    if (!(res.headers.get("content-type") || "").includes("text/html"))
+      return false
+    return (await this._readText(res)).trim() !== ""
   }
 
   private async _send(url: string, init: RequestInit): Promise<Response> {
@@ -1065,6 +1098,8 @@ export class JenkinsClient {
         `api/json?tree=jobs[name,url,color]`,
       )
     } catch (e) {
+      // Something did answer, and the message already says what.
+      if (e instanceof HttpError && e.status === 200) throw e
       throw new Error(
         `Cannot reach Jenkins at ${this.baseUrl}: ${(e as Error).message}. ` +
           `Check the server URL and that you're connected (VPN?).`,
