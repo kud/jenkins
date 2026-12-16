@@ -4,6 +4,23 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.10.0 — 2026-12-16
+
+### Behaviour changes
+
+- `listBuilds` now throws when none of the builds can be read; it used to return an empty list, as if the job had none. ([0457101](https://github.com/kud/jenkins/commit/0457101784f1105fc976b3af6249a212c48ddb78))
+
+### Highlights
+
+- **Incomplete listings can be reported.** `searchJobs`, `searchJobsIncremental` and `listBuilds` take an optional `onFailure`, told of every folder or build that could not be read. ([0457101](https://github.com/kud/jenkins/commit/0457101784f1105fc976b3af6249a212c48ddb78))
+
+### Fixes
+
+- `diagnoseBuild` keeps the failed stages and logs it found when the test report cannot be read, and adds a hint. ([0457101](https://github.com/kud/jenkins/commit/0457101784f1105fc976b3af6249a212c48ddb78))
+- A `retries` value above 9 now means 9 instead of none. ([0457101](https://github.com/kud/jenkins/commit/0457101784f1105fc976b3af6249a212c48ddb78))
+
+---
+
 ## 2.9.0 — 2026-12-16
 
 ### Behaviour changes
