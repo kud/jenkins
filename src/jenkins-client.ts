@@ -70,7 +70,9 @@ const isFinal = (e: unknown): boolean => {
 // Failures that happen before a request can leave the machine.
 const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
-const LOGIN_PAGE = /\/(login|securityRealm|commenceLogin)(\/|$)/i
+// A job may be called "login" too, hence the lookbehind.
+const LOGIN_PAGE =
+  /(?<!\/job)\/(login|securityRealm|commenceLogin)(\/|$)/i
 
 const isRedirect = (status: number) => status >= 300 && status < 400
 
@@ -378,17 +380,28 @@ export class JenkinsClient {
   // ⚠ REDIRECTS ARE NOT FOLLOWED. fetch turns a redirected POST into a GET, so a
   // bounce to a login page came back as a 200 and read as "done" when nothing
   // was. Jenkins' own redirects (stop sends one to the build page) stay on this
-  // server and mean success; anything else throws.
+  // host and mean success; anything else throws. Scheme and port are left out
+  // on purpose: behind a proxy that ends TLS, Jenkins calls itself http://, on
+  // whatever port it listens to. A redirect to the very path asked for is the
+  // proxy speaking, before Jenkins was reached.
   private async _write(url: string, init: RequestInit = {}): Promise<Response> {
     const res = await this._send(url, init)
     if (init.redirect || !isRedirect(res.status)) return res
     const location = res.headers.get("location")
-    const target = location ? new URL(location, url) : undefined
+    const asked = new URL(url)
+    const target = location ? new URL(location, asked) : undefined
+    const to = target ? `${target.origin}${target.pathname}` : "nowhere"
     const toLogin = !!target && LOGIN_PAGE.test(target.pathname)
-    if (!target || toLogin || target.origin !== new URL(this.baseUrl).origin)
+    const path = (u: URL) => u.pathname.replace(/\/+$/, "")
+    if (toLogin || (target && path(target) === path(asked)))
       throw new HttpError(
         toLogin ? 401 : res.status,
-        `Nothing was done: ${url} redirected to ${target ? `${target.origin}${target.pathname}` : "nowhere"}. Check the Jenkins URL and that you are signed in.`,
+        `Nothing was done: ${url} redirected to ${to}. Check the Jenkins URL and that you are signed in.`,
+      )
+    if (target?.hostname !== asked.hostname)
+      throw new HttpError(
+        res.status,
+        `Jenkins did not confirm: ${url} redirected to ${to}. Check whether it was done before sending it again.`,
       )
     return res
   }

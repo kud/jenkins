@@ -39,17 +39,27 @@ const withJenkins = async (
 }
 
 const redirectTo =
-  (location: string): Answer =>
-  (_req, res) =>
-    res.writeHead(302, { location }).end()
+  (location: string | ((req: IncomingMessage) => string)): Answer =>
+  (req, res) =>
+    res
+      .writeHead(302, {
+        location: typeof location === "string" ? location : location(req),
+      })
+      .end()
 
-for (const [name, target] of [
-  ["a login page", "/login"],
-  ["another server", "http://localhost:1/sso"],
+for (const [name, target, message] of [
+  ["a login page", "/login", /Nothing was done/],
+  // What a proxy does to send http:// to https://: the POST went nowhere.
+  [
+    "the same path under another scheme",
+    (req: IncomingMessage) => `https://${req.headers.host}${req.url}`,
+    /Nothing was done/,
+  ],
+  ["another host", "http://localhost:1/sso", /did not confirm/],
 ] as const)
   test(`a write redirected to ${name} fails instead of claiming success`, () =>
     withJenkins(redirectTo(target), async (client) => {
-      const refused = { message: /Nothing was done/ }
+      const refused = { message }
       await assert.rejects(client.triggerBuild("api-gateway"), refused)
       await assert.rejects(
         client.triggerBuildWithParameters("api-gateway", { A: "1" }),
@@ -66,6 +76,29 @@ test("a redirect within Jenkins is how a stop succeeds", () =>
       stopped: true,
     })
     assert.deepEqual(requests.slice(-1), ["POST /job/api-gateway/4/stop"])
+  }))
+
+// Behind a proxy that ends TLS, Jenkins believes it is served over http://,
+// and may name its own port.
+for (const location of [
+  "http://ci.example.com/job/api-gateway/4/",
+  "http://ci.example.com:8080/job/api-gateway/4/",
+])
+  test(`a stop behind a TLS proxy succeeds on a redirect to ${location}`, async (t) => {
+    t.mock.method(globalThis, "fetch", async (url: string) =>
+      url.endsWith("/stop")
+        ? new Response(null, { status: 302, headers: { location } })
+        : new Response(null, { status: 404 }),
+    )
+    const client = new JenkinsClient("https://ci.example.com", "u", "t")
+    assert.deepEqual(await client.stopBuild("api-gateway", 4), {
+      stopped: true,
+    })
+  })
+
+test("a job called login is not a login page", () =>
+  withJenkins(redirectTo("/job/login/4/"), async (client) => {
+    assert.deepEqual(await client.stopBuild("login", 4), { stopped: true })
   }))
 
 test("a read redirected to a login page is an authentication error", () =>

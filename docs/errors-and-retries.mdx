@@ -19,7 +19,7 @@ Writes are never retried. A `createItem` that timed out may already have landed,
 
 ## Redirects to a login page
 
-An expired session or a single sign-on proxy answers with a redirect to a login page, which would otherwise look like a healthy `200`. Reads that end there throw with `status` `401`. Writes do not follow redirects: one that stays on the Jenkins server and is not a login page counts as success, because that is how Jenkins answers a stop, and any other throws `Nothing was done: …`.
+An expired session or a single sign-on proxy answers with a redirect to a login page, which would otherwise look like a healthy `200`. Reads that end there throw with `status` `401`. Writes do not follow redirects: one that stays on the Jenkins host, whatever the scheme or port, counts as success, because that is how Jenkins answers a stop. A redirect to a login page, or back to the same path, throws `Nothing was done: …`, and one to another host throws `Jenkins did not confirm: …`.
 
 ## CSRF crumbs
 
