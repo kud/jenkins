@@ -28,7 +28,9 @@ await client.streamConsole(
 )
 ```
 
-Pass `undefined` as the build number for the latest build. Aborting the signal ends the loop quietly. A non-2xx response while polling throws `HTTP <status> streaming logs`.
+Pass `undefined` as the build number for the latest build. The build is settled before the first poll, so a newer one starting meanwhile cannot take over. Aborting the signal ends the loop quietly.
+
+If the first poll fails, it throws. After that, a failed poll is tried again at the next interval, and the stream throws after 8 failures in a row, or at once on a 4xx other than 408 and 429. Pass `onRetry(failedInARow, error)` in the options to tell the reader what is going on.
 
 ## Sanitising output
 

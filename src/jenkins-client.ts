@@ -57,6 +57,16 @@ const reasonOf = (e: unknown, timeout: number): string => {
   return code ? `${(e as Error).message} (${code})` : (e as Error).message
 }
 
+// Failed polls in a row a follow puts up with before giving up.
+const MAX_FAILED_POLLS = 8
+
+// Asking again cannot help when Jenkins refuses the credentials or does not know
+// the build. Anything else (no connection, timeout, 5xx, throttling) may pass.
+const isFinal = (e: unknown): boolean => {
+  const status = Number((e as { status?: number })?.status)
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
 // Failures that happen before a request can leave the machine.
 const NEVER_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
@@ -638,23 +648,42 @@ export class JenkinsClient {
     )
   }
 
+  /**
+   * Stream a build's console until the log is complete and the build is over.
+   *
+   * The build is settled once, before the first poll: a permalink such as
+   * "lastBuild" would otherwise start pointing at a newer build midway, and its
+   * log be read from the old one's offset.
+   *
+   * Once the log has started, a poll that fails is tried again, and `onRetry` is
+   * told; 8 failures in a row, or a refusal that cannot pass, end the follow.
+   */
   async streamConsole(
     job: string,
     buildNumber: number | undefined,
     onChunk: (chunk: string) => void,
     intervalMs = 3000,
-    opts: { signal?: AbortSignal } = {},
+    opts: {
+      signal?: AbortSignal
+      onRetry?: (failedInARow: number, error: Error) => void
+    } = {},
   ): Promise<void> {
     if (!buildNumber) {
       const jobInfo = await this.getJob(job)
       const number = jobInfo.lastBuild?.number
       if (!number) throw new Error("No lastBuild found")
       buildNumber = number
+    } else if (!/^\d+$/.test(buildRef(buildNumber))) {
+      buildNumber = (await this.getBuild(job, buildNumber)).number
     }
 
     const ref = buildRef(buildNumber)
     const resolvedPath = await this._getResolvedJobPath(job)
+    // One decoder for the whole log: a poll can end halfway through a character.
+    const decoder = new TextDecoder()
     let start = 0
+    let started = false
+    let failed = 0
     const signal = opts.signal
     const isAborted = () =>
       signal && (signal.aborted || (signal as any).reason?.aborted)
@@ -663,26 +692,60 @@ export class JenkinsClient {
       if (isAborted()) break
       const urlPath = `${resolvedPath}/${ref}/logText/progressiveText?start=${start}`
       const url = joinUrl(this.baseUrl, urlPath)
-      const res = await this._fetchWithTimeout(url, {
+      let bytes: Buffer | undefined
+      let failure: Error | undefined
+      try {
+        const res = await this._fetchLog(url)
+        bytes = res.body
+          ? await this._readBody(res)
+          : Buffer.from(await res.text())
+        // Without the header, counting what arrived beats starting over.
+        const size = parseInt(res.headers.get("x-text-size") ?? "", 10)
+        start = Number.isNaN(size) ? start + bytes.length : size
+        started = true
+        if (res.headers.get("x-more-data") !== "true") {
+          const build = await this.getBuild(job, buildNumber)
+          finished = build.building !== true
+        }
+      } catch (e) {
+        failure = e as Error
+      }
+      if (isAborted()) break
+      const text = bytes ? decoder.decode(bytes, { stream: true }) : ""
+      if (text) onChunk(text)
+
+      if (failure) {
+        failed++
+        if (!started || isFinal(failure)) throw failure
+        if (failed >= MAX_FAILED_POLLS)
+          throw new HttpError(
+            (failure as HttpError).status ?? 0,
+            `Stopped following after ${failed} failed attempts in a row (${failure.message}). The build may still be running.`,
+          )
+        opts.onRetry?.(failed, failure)
+      } else failed = 0
+      if (!finished) await sleep(intervalMs)
+    }
+    const rest = decoder.decode()
+    if (rest && !isAborted()) onChunk(rest)
+  }
+
+  private async _fetchLog(url: string): Promise<Response> {
+    let res: Response
+    try {
+      res = await this._fetchWithTimeout(url, {
         headers: { ...this.authHeaders },
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status} streaming logs`)
-      if (isAborted()) break
-      const text = await this._readText(res)
-      if (text && !isAborted()) onChunk(text)
-      const newStart = parseInt(res.headers.get("x-text-size") || "0", 10)
-      const more = res.headers.get("x-more-data") === "true"
-      start = newStart
-      if (!more) {
-        const build = await this.getBuild(job, buildNumber)
-        const building = build.building === true
-        if (!building) finished = true
-        else if (!isAborted()) await sleep(intervalMs)
-      } else {
-        if (isAborted()) break
-        await sleep(intervalMs)
-      }
+    } catch (e) {
+      throw new HttpError(
+        0,
+        `Request failed ${url}: ${reasonOf(e, this.timeout)}`,
+      )
     }
+    if (!res.ok)
+      throw new HttpError(res.status, `HTTP ${res.status} streaming logs`)
+    this._refuseLoginPage(res, res.headers.get("content-type") || "")
+    return res
   }
 
   /**
