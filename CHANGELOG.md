@@ -4,6 +4,39 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.9.0 — 2026-12-16
+
+### Behaviour changes
+
+- A failed trigger, stop or queue cancel now throws an `HttpError` with its `status`, and timeout and connection messages are reworded. ([95cee1e](https://github.com/kud/jenkins/commit/95cee1e20600281991cd6ee2d933ad790f24c47f))
+- A trigger, stop or cancel that Jenkins answers with its login page now fails; it used to count as done. Reads that land on the login page fail with status 401 instead of returning that page. ([95cee1e](https://github.com/kud/jenkins/commit/95cee1e20600281991cd6ee2d933ad790f24c47f), [89c444e](https://github.com/kud/jenkins/commit/89c444e4a14fb725a1bbe55ce5d680e170daa8e8))
+
+### Highlights
+
+- **Following a log survives failed polls.** `streamConsole` stays on the build it started with and gives up after eight failures in a row; the new optional `onRetry` reports each one. ([183932a](https://github.com/kud/jenkins/commit/183932a55e9adad526e80528d064f9ea1d8b3fe4))
+
+### Fixes
+
+- **A job URL inside folders kept only its first folder.** `parseBuildSpecifier` read `/job/acme/job/team/job/api-gateway/` as `acme`, so a caller could read or trigger the wrong job. It now returns the full name. ([95cee1e](https://github.com/kud/jenkins/commit/95cee1e20600281991cd6ee2d933ad790f24c47f))
+- A response that stops arriving partway now times out instead of hanging for ever. ([e2c182f](https://github.com/kud/jenkins/commit/e2c182f65581d7a21f1b45ef4d359f5689f5d945))
+- A wrong number in `JENKINS_TIMEOUT` or `JENKINS_RETRIES` is ignored, and an instance and URL count that do not match give a clear `JenkinsConfigError`. ([1b91b6d](https://github.com/kud/jenkins/commit/1b91b6d7221cc5a6203b93cf4145e2ac9b8e171f), [fc46e54](https://github.com/kud/jenkins/commit/fc46e544854f6a564fca43588374e9b1f95c1dc9))
+- `resolveConfig` is typed with its server, timeout and retries. ([585266b](https://github.com/kud/jenkins/commit/585266bbf1db346dc2013679c1149227fc7c36eb))
+
+### Security
+
+- Job names, build numbers and artifact paths can no longer reach another part of the server's URL; invalid ones throw a `JenkinsInputError`. ([bd6ea48](https://github.com/kud/jenkins/commit/bd6ea4850dc2d0434a9012af97825a7e5098e2a5))
+- The token file is written readable by you alone, and sending credentials over plain HTTP warns once. ([bd6ea48](https://github.com/kud/jenkins/commit/bd6ea4850dc2d0434a9012af97825a7e5098e2a5))
+- New `sanitizeForTerminal` removes terminal control sequences from server text. ([bd6ea48](https://github.com/kud/jenkins/commit/bd6ea4850dc2d0434a9012af97825a7e5098e2a5))
+
+<details>
+<summary>Internal (2 commits)</summary>
+
+- Aligned the README with the code and added a shared leak check. ([b99f48e](https://github.com/kud/jenkins/commit/b99f48ee998ab712bb7d68bbc146b6c61f4bcfcc), [bbe0a0e](https://github.com/kud/jenkins/commit/bbe0a0e66010a5eeb886a656a93176572945e9de))
+
+</details>
+
+---
+
 ## 2.8.0 — 2026-11-20
 
 ### Type change
