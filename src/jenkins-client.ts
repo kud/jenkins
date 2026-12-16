@@ -180,7 +180,7 @@ export class JenkinsClient {
     const retries = opts.retries ?? 0
     this.timeout = Number.isFinite(timeout) && timeout > 0 ? timeout : 15000
     this.retries =
-      Number.isFinite(retries) && retries >= 0 && retries < 10 ? retries : 0
+      Number.isFinite(retries) && retries >= 0 ? Math.min(retries, 9) : 0
     this.retryDelay = opts.retryDelay ?? 500 // backoff base ms
     this._resolvedPathCache = new Map()
   }
@@ -958,16 +958,33 @@ export class JenkinsClient {
     return { number: data.number ?? buildNumber, causes, culprits, commits }
   }
 
-  async listBuilds(job: string, limit = 10): Promise<JenkinsBuild[]> {
+  /**
+   * A job's recent builds with their details. A build that cannot be read is left
+   * out and `onFailure` is told; when none can be read, the first error is thrown,
+   * since an empty list would say the job has no builds.
+   */
+  async listBuilds(
+    job: string,
+    limit = 10,
+    opts: { onFailure?: (buildNumber: number, error: Error) => void } = {},
+  ): Promise<JenkinsBuild[]> {
     const jobInfo = await this.getJob(job)
     const recent = (jobInfo.builds || []).slice(0, limit)
     // Fetch build details concurrently (was a serial await-loop → N round-trips
     // in series on every job switch / auto-refresh). Order and skip-on-failure
     // are preserved.
-    const settled = await Promise.all(
-      recent.map((ref) => this.getBuild(job, ref.number).catch(() => null)),
+    const settled = await Promise.allSettled(
+      recent.map((ref) => this.getBuild(job, ref.number)),
     )
-    return settled.filter((b): b is JenkinsBuild => b !== null)
+    const builds = settled.flatMap((s) =>
+      s.status === "fulfilled" ? [s.value] : [],
+    )
+    settled.forEach((s, i) => {
+      if (s.status === "fulfilled") return
+      if (!builds.length) throw s.reason
+      opts.onFailure?.(recent[i].number, s.reason)
+    })
+    return builds
   }
 
   async getArtifacts(
@@ -1051,7 +1068,13 @@ export class JenkinsClient {
     return root.jobs || []
   }
 
-  async searchJobs(query: string, limit = 50): Promise<JenkinsJob[]> {
+  // `onFailure` is told of every folder that could not be read, and whose jobs
+  // are therefore missing from the result.
+  async searchJobs(
+    query: string,
+    limit = 50,
+    opts: { onFailure?: (folder: string, error: Error) => void } = {},
+  ): Promise<JenkinsJob[]> {
     // New BFS recursive traversal without artificial depth restriction.
     // If limit === 0 treat as unlimited (subject to safety cap) to support large instances.
     const safetyCap = 5000 // Prevent pathological traversal from overwhelming UI.
@@ -1100,8 +1123,8 @@ export class JenkinsClient {
             job.jobs = data.jobs
             enqueueChildren(job, path)
           }
-        } catch {
-          /* ignore individual folder failures */
+        } catch (e) {
+          opts.onFailure?.(path.join("/"), e as Error)
         }
       } else if (Array.isArray(job.jobs) && job.jobs.length > 0) {
         enqueueChildren(job, path)
@@ -1125,6 +1148,7 @@ export class JenkinsClient {
         jobs: JenkinsJob[],
         stats: { processed: number; queued: number; total: number },
       ) => void
+      onFailure?: (folder: string, error: Error) => void
       concurrency?: number
     } = {},
   ): Promise<JenkinsJob[]> {
@@ -1187,8 +1211,8 @@ export class JenkinsClient {
                       queue.push({ job: child, path: fullParts })
                     }
                   }
-                } catch {
-                  /* ignore */
+                } catch (e) {
+                  opts.onFailure?.(path.join("/"), e as Error)
                 }
               } else if (Array.isArray(job.jobs) && job.jobs.length) {
                 for (const child of job.jobs) {
@@ -1414,8 +1438,8 @@ export class JenkinsClient {
       if (err instanceof HttpError && err.status === 404) {
         tests = null
       } else {
-        // Other errors propagate
-        throw err
+        // The stages and logs already collected are worth more than the report.
+        hints.push(`test report unavailable (${(err as Error).message})`)
       }
     }
 
