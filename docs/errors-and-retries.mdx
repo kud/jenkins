@@ -21,6 +21,10 @@ Writes are never retried. A `createItem` that timed out may already have landed,
 
 An expired session or a single sign-on proxy answers with a redirect to a login page, which would otherwise look like a healthy `200`. Reads that end there throw with `status` `401`. Writes do not follow redirects: one that stays on the Jenkins host, whatever the scheme or port, counts as success, because that is how Jenkins answers a stop. A redirect to a login page, or back to the same path, throws `Nothing was done: …`, and one to another host throws `Jenkins did not confirm: …`.
 
+## Web pages in place of an answer
+
+A proxy can also answer with its own page and a `200`, without a redirect. A read that should return JSON then throws `Not a Jenkins answer: …` with `status` `200`, as it does for broken JSON; the page itself is left out of the message. A write answered with a web page throws `Jenkins did not confirm: …`, because Jenkins confirms with a redirect, a `Location` or an empty body. Console logs are returned as they come.
+
 ## CSRF crumbs
 
 You never handle crumbs. Before the first write, the client asks `crumbIssuer/api/json` and keeps both the crumb and the session cookie that came with it, because Jenkins binds a crumb to its session. Each write sends both. If Jenkins answers a crumbed write with 403 (the session expired), the client re-issues the crumb and cookie and sends that write once more. That is the only automatic retry a write gets, and it is safe because a 403 means nothing landed.
