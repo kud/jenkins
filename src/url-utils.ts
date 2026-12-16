@@ -19,17 +19,25 @@ export const ensureScheme = (u) => {
 // - job + buildNumber: caller still supplies separate args (handled elsewhere)
 // - full build URL: https://ci.example.com/job/my-job/123/ -> { type:'build-url', baseUrl, job:'my-job', buildNumber:'123' }
 // - full job URL: https://ci.example.com/job/my-job/ -> { type:'job-url', baseUrl, job:'my-job' }
-// Supports single-level jobs; nested folders could be added in future.
+// - nested job: https://ci.example.com/job/team/job/my-job/123/ -> job:'team/my-job'
+// - a view on the way (/job/team/view/all/job/my-job/) is skipped: it is not part of the job's name
 export const parseBuildSpecifier = (input) => {
   if (!input) return { type: 'empty' };
   try {
     const url = new URL(input);
-    // Path like /job/<name>/<num>/ or /job/<name>/
+    // Path like /job/<name>/<num>/ or /job/<folder>/job/<name>/
     const parts = url.pathname.split('/').filter(Boolean);
     const jobIdx = parts.indexOf('job');
     if (jobIdx !== -1 && parts.length >= jobIdx + 2) {
-      const job = decodeURIComponent(parts[jobIdx + 1]);
-      const maybeNumber = parts[jobIdx + 2];
+      const names = [];
+      let i = jobIdx;
+      while (i + 1 < parts.length) {
+        if (parts[i] === 'job') names.push(decodeURIComponent(parts[i + 1]));
+        else if (parts[i] !== 'view') break;
+        i += 2;
+      }
+      const job = names.join('/');
+      const maybeNumber = parts[i];
       if (maybeNumber && /^\d+$/.test(maybeNumber)) {
         return { type: 'build-url', baseUrl: `${url.protocol}//${url.host}`, job, buildNumber: maybeNumber };
       }
