@@ -1,13 +1,18 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { cleanStepLog, findErrorLines, findReportLinks } from "../src/error-lines.js"
+import {
+  cleanStepLog,
+  findErrorLines,
+  findReportLinks,
+} from "../src/error-lines.js"
 import { JenkinsClient } from "../src/jenkins-client.js"
 
 // The shape that hid the real failure: the error sits mid-log, and the tail is
 // nothing but artefact uploads.
 const uploads = Array.from(
   { length: 120 },
-  (_, i) => `Uploaded report/data/${i}.png to s3://acme-ci-artifacts/run-42/${i}.png`,
+  (_, i) =>
+    `Uploaded report/data/${i}.png to s3://acme-ci-artifacts/run-42/${i}.png`,
 )
 const e2eLog = [
   "Running 14 tests using 2 workers",
@@ -26,6 +31,26 @@ test("findErrorLines finds the failure above the upload noise", () => {
   assert.equal(blocks[0].line, 1)
   assert.ok(blocks[0].text.some((l) => l.includes("Missing cart state")))
   assert.ok(blocks[0].text.some((l) => l.includes("applyCoupon failed:")))
+})
+
+test("findErrorLines finds errors by their own name", () => {
+  for (const line of [
+    "AssertionError: expected 200, got 502",
+    "TypeError: cart is undefined",
+    "java.lang.AssertionError: expected 200",
+    "Uncaught ReferenceError: cart is not defined",
+    "AssertionError [ERR_ASSERTION]: expected 200, got 502",
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find package",
+  ])
+    assert.equal(findErrorLines(`a\n${line}\nb`).length, 1, line)
+
+  for (const line of [
+    "onError: handler registered",
+    "AssertionError is documented in the guide",
+    "12 tests, no TypeError raised",
+    "lastError: null",
+  ])
+    assert.deepEqual(findErrorLines(`a\n${line}\nb`), [], line)
 })
 
 test("findErrorLines merges overlapping blocks and keeps the last five", () => {
@@ -66,21 +91,34 @@ test("diagnoseBuild returns errorLines and the log's line count", async () => {
       ok: status < 300,
       status,
       statusText: "X",
-      headers: { get: (k: string) => (k === "content-type" ? "application/json" : null) },
+      headers: {
+        get: (k: string) => (k === "content-type" ? "application/json" : null),
+      },
       json: async () => body,
       text: async () => JSON.stringify(body),
     }) as unknown as Response
   global.fetch = (async (url: string) => {
-    if (url.endsWith("/job/app/7/api/json")) return json(200, { number: 7, result: "FAILURE" })
-    if (url.endsWith("/7/wfapi/describe")) return json(200, { stages: [{ id: "3", name: "E2E", status: "FAILED" }] })
-    if (url.endsWith("/execution/node/3/wfapi/describe")) return json(200, { stageFlowNodes: [{ id: "4", name: "Shell Script", status: "FAILED" }] })
-    if (url.endsWith("/execution/node/4/wfapi/log")) return json(200, { text: e2eLog })
+    if (url.endsWith("/job/app/7/api/json"))
+      return json(200, { number: 7, result: "FAILURE" })
+    if (url.endsWith("/7/wfapi/describe"))
+      return json(200, { stages: [{ id: "3", name: "E2E", status: "FAILED" }] })
+    if (url.endsWith("/execution/node/3/wfapi/describe"))
+      return json(200, {
+        stageFlowNodes: [{ id: "4", name: "Shell Script", status: "FAILED" }],
+      })
+    if (url.endsWith("/execution/node/4/wfapi/log"))
+      return json(200, { text: e2eLog })
     return json(404, {})
   }) as any
-  const d = await new JenkinsClient("http://jenkins", "u", "t").diagnoseBuild("app", 7)
+  const d = await new JenkinsClient("http://jenkins", "u", "t").diagnoseBuild(
+    "app",
+    7,
+  )
   const step = d.failedStages[0].steps[0]
   assert.equal(step.logLineCount, 127)
-  assert.ok(step.errorLines![0].text.some((l) => l.includes("Missing cart state")))
+  assert.ok(
+    step.errorLines![0].text.some((l) => l.includes("Missing cart state")),
+  )
   assert.ok(step.logTail.includes("s3://"))
   assert.equal(d.tests, null)
 })
@@ -113,7 +151,8 @@ test("findReportLinks pulls report URLs out of a step log", () => {
 })
 
 test("cleanStepLog removes ANSI escapes and bare colour codes", () => {
-  const esc = "\x1b[31m\x1b[1mError\x1b[22m: lockfile entry no longer resolves\x1b[39m"
+  const esc =
+    "\x1b[31m\x1b[1mError\x1b[22m: lockfile entry no longer resolves\x1b[39m"
   const bare = "[31m[1mError[22m: lockfile entry no longer resolves[39m"
   assert.equal(cleanStepLog(esc), "Error: lockfile entry no longer resolves")
   assert.equal(cleanStepLog(bare), "Error: lockfile entry no longer resolves")
@@ -130,7 +169,10 @@ test("coloured test-runner failures are found once cleaned", () => {
   ].join("\n")
   const blocks = findErrorLines(cleanStepLog(log))
   assert.equal(blocks.length, 1)
-  assert.equal(blocks[0].text[0], " FAIL  src/cart.test.ts > applies the coupon")
+  assert.equal(
+    blocks[0].text[0],
+    " FAIL  src/cart.test.ts > applies the coupon",
+  )
   assert.ok(blocks[0].text.includes("Error: expected 3 to be 4"))
   assert.equal(findErrorLines("Failed Tests 0").length, 0)
 })
