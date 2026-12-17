@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.11.0 — 2026-12-17
+
+### Behaviour changes
+
+- **`diagnoseBuild` finds more error lines.** It now matches errors with their own name, such as `AssertionError:`, `java.lang.AssertionError:` and `TypeError [ERR_INVALID_ARG_TYPE]:`, not only `Error:`. Only the content of `errorLines` changes: ([311e554](https://github.com/kud/jenkins/commit/311e5549dbead5887bcdcc00ebe45433156a90b3))
+  - it can hold blocks where it was `[]`;
+  - a block can start earlier or run longer, as errors close together share one;
+  - still five blocks and 4096 bytes at most, the last ones first, so in a log with many errors an earlier block can drop out.
+
+  A call that passes its own `errorPatterns` is not affected.
+- **A web page in place of a Jenkins answer now throws an `HttpError`.** A proxy or a sign-in form can send one with status 200; a read used to come back as if Jenkins had nothing, and a write as if it had worked. ([e5f0743](https://github.com/kud/jenkins/commit/e5f074317e9cc55c955355e9b51b2b9833d3349e))
+
+---
+
 ## 2.10.0 — 2026-12-16
 
 ### Behaviour changes
