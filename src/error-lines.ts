@@ -13,7 +13,8 @@ export const cleanStepLog = (log: string): string =>
 // Conservative on purpose: a bare `FAILED` is printed in harmless places by
 // Jenkins and npm, so it only counts at the start of a line.
 export const DEFAULT_ERROR_PATTERNS: RegExp[] = [
-  /\bError:/,
+  // Error:, AssertionError:, and TypeError [ERR_INVALID_ARG_TYPE]: as Node prints it
+  /\b(?:[A-Z]\w*)?Error(?: \[\w+\])?:/,
   /\bfailed:/i,
   /✘/,
   /^\s*FAILED\b/,
