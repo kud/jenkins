@@ -843,13 +843,21 @@ export class JenkinsClient {
     )
   }
 
+  // A list is sent as one field per value, as a browser sends ticked boxes: the
+  // Extended Choice plugin reads them that way. Core parameter types refuse a
+  // repeated field, so pass a list only for a parameter that takes several.
+  // An empty list is sent as one empty field: with no field at all, Jenkins
+  // would fall back to the parameter's default.
   async triggerBuildWithParameters(
     job: string,
-    params: Record<string, string> = {},
+    params: Record<string, string | readonly string[]> = {},
   ): Promise<{ queued: true; location: string | null }> {
     const headers = { "Content-Type": "application/x-www-form-urlencoded" }
     const body = new URLSearchParams()
-    for (const [k, v] of Object.entries(params)) body.append(k, v)
+    for (const [name, value] of Object.entries(params)) {
+      const values = typeof value === "string" ? [value] : value
+      for (const item of values.length ? values : [""]) body.append(name, item)
+    }
     const resolvedPath = await this._getResolvedJobPath(job)
     const url = joinUrl(this.baseUrl, `${resolvedPath}/buildWithParameters`)
     const res = await this._write(url, { headers, body: body.toString() })

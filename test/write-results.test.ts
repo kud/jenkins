@@ -141,3 +141,30 @@ test("a refused connection names its cause, without the warning", async () => {
     return true
   })
 })
+
+test("a list parameter is sent as one field per value", async () => {
+  const bodies: string[] = []
+  await withJenkins(
+    (req, res) => {
+      let body = ""
+      req.on("data", (chunk) => (body += chunk))
+      req.on("end", () => {
+        bodies.push(body)
+        res.writeHead(201, { location: "/queue/item/1/" }).end()
+      })
+    },
+    async (client) => {
+      await client.triggerBuildWithParameters("api-gateway", {
+        ENV: "dev",
+        PLATFORM: ["web", "admin"],
+        NOTE: "a,b",
+      })
+      // With no field at all, Jenkins would use the parameter's default.
+      await client.triggerBuildWithParameters("api-gateway", { PLATFORM: [] })
+    },
+  )
+  assert.deepEqual(bodies, [
+    "ENV=dev&PLATFORM=web&PLATFORM=admin&NOTE=a%2Cb",
+    "PLATFORM=",
+  ])
+})
