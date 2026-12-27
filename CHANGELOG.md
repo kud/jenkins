@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ---
 
+## 2.12.0 — 2026-12-28
+
+### Highlights
+
+- **A parameter can take several values.** `triggerBuildWithParameters` accepts a list as well as a string, and sends one form field per value, which is how the Extended Choice plugin reads ticked boxes. Strings are sent as before. ([4feb3e9](https://github.com/kud/jenkins/commit/4feb3e9c96e4eef0e98d287c86f46fd8d4b68635))
+
+---
+
 ## 2.11.0 — 2026-12-17
 
 ### Behaviour changes
