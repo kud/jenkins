@@ -168,3 +168,37 @@ test("a list parameter is sent as one field per value", async () => {
     "PLATFORM=",
   ])
 })
+
+test("triggerBuildWithJsonParameters posts JSON parameter form to /build", async () => {
+  const seen: Array<{ method?: string; url?: string; body: string }> = []
+  await withJenkins(
+    (req, res) => {
+      let body = ""
+      req.on("data", (chunk) => (body += chunk))
+      req.on("end", () => {
+        seen.push({ method: req.method, url: req.url, body })
+        res.writeHead(201, { location: "/queue/item/42/" }).end()
+      })
+    },
+    async (client) => {
+      const result = await client.triggerBuildWithJsonParameters("api-gateway", {
+        branch: "release_qa",
+        jdk: { selectedJDK: "JDK8" },
+      })
+      assert.deepEqual(result, { queued: true, location: "/queue/item/42/" })
+      await assert.rejects(
+        client.triggerBuildWithJsonParameters("api-gateway", {}),
+        /params must not be empty/,
+      )
+    },
+  )
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].method, "POST")
+  assert.equal(seen[0].url, "/job/api-gateway/build")
+  assert.deepEqual(JSON.parse(new URLSearchParams(seen[0].body).get("json")!), {
+    parameter: [
+      { name: "branch", value: "release_qa" },
+      { name: "jdk", selectedJDK: "JDK8" },
+    ],
+  })
+})
