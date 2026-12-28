@@ -864,6 +864,32 @@ export class JenkinsClient {
     return this._queued(res, "Parameterized trigger failed")
   }
 
+  // Some Jenkins parameter types (for example JDKParameterDefinition) fail on
+  // /buildWithParameters with a NullPointerException in ParametersAction.isSafeParameter
+  // (e.g. on Jenkins 2.479.3), whereas the classic /build endpoint accepts them
+  // inside the form's `json` payload without requiring config.xml read permission.
+  async triggerBuildWithJsonParameters(
+    job: string,
+    params: Record<string, string | readonly string[]> = {},
+  ): Promise<{ queued: true; location: string | null }> {
+    const entries = Object.entries(params)
+    if (entries.length === 0) {
+      throw new Error("params must not be empty for triggerBuildWithJsonParameters")
+    }
+    const headers = { "Content-Type": "application/x-www-form-urlencoded" }
+    const body = new URLSearchParams()
+    body.set(
+      "json",
+      JSON.stringify({
+        parameter: entries.map(([name, value]) => ({ name, value })),
+      }),
+    )
+    const resolvedPath = await this._getResolvedJobPath(job)
+    const url = joinUrl(this.baseUrl, `${resolvedPath}/build`)
+    const res = await this._write(url, { headers, body: body.toString() })
+    return this._queued(res, "JSON parameterized trigger failed")
+  }
+
   async stopBuild(
     job: string,
     buildNumber: number,
