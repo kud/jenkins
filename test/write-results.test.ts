@@ -183,7 +183,7 @@ test("triggerBuildWithJsonParameters posts JSON parameter form to /build", async
     async (client) => {
       const result = await client.triggerBuildWithJsonParameters("api-gateway", {
         branch: "release_qa",
-        jdk: "JDK8",
+        jdk: { selectedJDK: "JDK8" },
       })
       assert.deepEqual(result, { queued: true, location: "/queue/item/42/" })
       await assert.rejects(
@@ -198,7 +198,7 @@ test("triggerBuildWithJsonParameters posts JSON parameter form to /build", async
   assert.deepEqual(JSON.parse(new URLSearchParams(seen[0].body).get("json")!), {
     parameter: [
       { name: "branch", value: "release_qa" },
-      { name: "jdk", value: "JDK8" },
+      { name: "jdk", selectedJDK: "JDK8" },
     ],
   })
 })

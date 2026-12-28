@@ -870,7 +870,10 @@ export class JenkinsClient {
   // inside the form's `json` payload without requiring config.xml read permission.
   async triggerBuildWithJsonParameters(
     job: string,
-    params: Record<string, string | readonly string[]> = {},
+    params: Record<
+      string,
+      string | readonly string[] | Record<string, unknown>
+    > = {},
   ): Promise<{ queued: true; location: string | null }> {
     const entries = Object.entries(params)
     if (entries.length === 0) {
@@ -881,7 +884,11 @@ export class JenkinsClient {
     body.set(
       "json",
       JSON.stringify({
-        parameter: entries.map(([name, value]) => ({ name, value })),
+        parameter: entries.map(([name, value]) =>
+          value !== null && typeof value === "object" && !Array.isArray(value)
+            ? { name, ...value }
+            : { name, value },
+        ),
       }),
     )
     const resolvedPath = await this._getResolvedJobPath(job)
